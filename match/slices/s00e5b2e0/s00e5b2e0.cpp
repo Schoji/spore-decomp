@@ -8,6 +8,7 @@
 // object. Camera forward is (0x16b3c28,0x16b3c2c,0x16b3c30); the world extent box is
 // (0x16b3c88..0x16b3c9c) and the three basis vectors live at 0x15a7c28..0x15a7c48.
 #include "types.h"
+#include "../../../src/game/include/SPEngine/RefPtr.h"
 #include <string.h>
 #include <math.h>
 #include <xmmintrin.h>
@@ -20,7 +21,8 @@ struct Vec4 { float x, y, z, w; };
 extern char*  gCellGame;          // 0x016b3c04
 extern char*  gCellUI;            // 0x016b3c0c
 
-extern float  gFwd_16b3c28;       // 0x016b3c28  camera forward
+struct V3;
+extern V3 gFwd_16b3c28;       // 0x016b3c28  camera forward
 extern float  gFwd_16b3c2c;       // 0x016b3c2c
 extern float  gFwd_16b3c30;       // 0x016b3c30
 
@@ -37,7 +39,7 @@ extern float  gBasis_15a7c30;
 extern float  gBasis_15a7c34;
 extern float  gBasis_15a7c38;
 extern float  gBasis_15a7c3c;
-extern float  gUp_15a7c40;        // 0x015a7c40  up axis
+extern V3 gUp_15a7c40;        // 0x015a7c40  up axis
 extern float  gUp_15a7c44;
 extern float  gUp_15a7c48;
 
@@ -67,11 +69,15 @@ extern float  gD_1486110;         // 0x01486110
 
 // ---------------------------------------------------------------- callees
 unsigned char    __cdecl       FUN_00e84470();                        // 0x00e84470 is the language French?
-extern "C" int   __cdecl       FUN_00e50730();                        // 0x00e50730 (config)
-extern "C" void* __cdecl       LayerCatalog_ApplyA(void* out);        // 0x00e4ce40
-extern "C" void  __fastcall     FUN_00743b50(void* self);              // 0x00743b50
-extern "C" void  __fastcall     FUN_00e82130(void* self);                // 0x00e82130
-extern "C" void* __cdecl       QuaternionFromFacingAndUp(void* out, float* facing, float* up); // 0x0069b600
+bool FUN_00e50730();                        // 0x00e50730 (config)
+namespace SP {
+    class cIApp;
+    cIApp* App();                     // 0x0067dd10
+    void* GlobalsGet(void* guard);    // 0x00e4ce40
+}
+void __fastcall FUN_00e82130(int* guard);
+struct Q4;
+extern "C" Q4* QuaternionFromFacingAndUp_0069b600(Q4* out, const V3& facing, const V3& up);
 extern "C" void* __cdecl       Matrix3FromFacingAndUp(void* out, float* facing, float* up);    // 0x0069b440
 extern "C" unsigned __cdecl    FUN_00e87200(int handle, float* a, float* b, void* c, unsigned d, float e); // 0x00e87200
 extern "C" void  __cdecl       FUN_00e836f0(unsigned id, float* a, float* b);                  // 0x00e836f0
@@ -97,7 +103,6 @@ struct cIApp {
     virtual void v50(); virtual void v54();
     virtual cViewer* GetViewer();   // +0x58
 };
-cIApp* SP_App();   // 0x0067dd10
 
 // window objects reached through the layout. Slots used here: +0x0c returns a sub-window
 // pointer (takes an id), +0x20 returns a char state, +0x7c takes two ints.
@@ -131,9 +136,21 @@ struct V3 {
     inline V3 operator-(const V3& o) const { return V3(x - o.x, y - o.y, z - o.z); }
     inline V3 operator-() const { return V3(-x, -y, -z); }
     inline V3 operator*(float s) const { return V3(x * s, y * s, z * s); }
-    inline float Dot(const V3& o) const { return y * o.y + z * o.z + x * o.x; }
+    inline float Dot(V3 o) const { return y * o.y + z * o.z + x * o.x; }
 };
 struct Q4 { float x, y, z, w; };
+
+__forceinline bool IntersectGroundPlane(const V3& up, float d, V3 rayOrigin, const V3& rayDir, V3& hit) {
+    float denom = up.Dot(rayDir);
+    if (denom != 0.0f) {
+        float t = -((rayOrigin.Dot(up) + d) / denom);
+        if (t >= 0.0f) {
+            hit = rayOrigin + rayDir * t;
+            return true;
+        }
+    }
+    return false;
+}
 
 // @ 0x00e5b790
 void FUN_00e5b790(float param)
@@ -141,7 +158,9 @@ void FUN_00e5b790(float param)
     if (*(int*)(gCellGame + 0x5158) != 0)
         return;
 
-    char* p = (char*)((cObjectPool*)(gCellGame + 0x1c))->GetSafe(*(int*)(gCellGame + 0x411c));
+    unsigned int id = *(unsigned int*)(gCellGame + 0x411c);
+    cObjectPool* pool = (cObjectPool*)(gCellGame + 0x1c);
+    char* p = (char*)pool->Get(id);
     if (p == 0)
         return;
 
@@ -149,44 +168,39 @@ void FUN_00e5b790(float param)
 
     int lvl;
     {
-        char tmp[0x18];
-        FUN_00743b50(tmp);
-        lvl = *(int*)((char*)LayerCatalog_ApplyA(tmp) + 0xd4);
-        FUN_00e82130(tmp);
+        EngineRefPtr guard;
+        lvl = *(int*)((char*)SP::GlobalsGet(&guard) + 0xd4);
+        FUN_00e82130((int*)&guard);
     }
 
     switch (lvl) {
     case 0:
     case 1:
-        if ((unsigned char)FUN_00e50730() == 0 && *(char*)(gCellUI + 0x24) == 0 && *(char*)(gCellUI + 0x26) == 0)
+        if (!FUN_00e50730() && *(char*)(gCellUI + 0x24) == 0 && *(char*)(gCellUI + 0x26) == 0)
             return;
         break;
     case 2:
-        if ((unsigned char)FUN_00e50730() == 0 && *(char*)(gCellUI + 0x26) == 0)
+        if (!FUN_00e50730() && *(char*)(gCellUI + 0x26) == 0)
             return;
         break;
     }
 
-    cViewer* cam = SP_App()->GetViewer();
+    cViewer* cam = ((cIApp*)SP::App())->GetViewer();
     V3 rayOrigin, rayDir;
     cam->GetCameraRay(&rayOrigin.x, &rayDir.x);
 
-    const V3& up = *(const V3*)&gUp_15a7c40;
-    const V3& fwd = *(const V3*)&gFwd_16b3c28;
+    const V3& up = gUp_15a7c40;
+    const V3& fwd = gFwd_16b3c28;
     float d = -fwd.Dot(up);
-    float denom = up.Dot(rayDir);
-    if (denom != 0.0f) {
-        float t = -((up.Dot(rayOrigin) + d) / denom);
-        if (t >= 0.0f) {
-            V3 hit = rayOrigin + rayDir * t;
-            *(char*)(p + 4) = 0;
-            *(V3*)(p + 8) = hit;
-            *(char*)(*(char**)(gCellGame + 0x5190) + 0xe0) = 1;
+    V3 hit;
+    if (IntersectGroundPlane(up, d, rayOrigin, rayDir, hit)) {
+        *(char*)(p + 4) = 0;
+        *(V3*)(p + 8) = hit;
+        *(char*)(*(char**)(gCellGame + 0x5190) + 0xe0) = 1;
 
-            V3 facing = -(*(V3*)(p + 8) - *(V3*)(p + 0x4c));
-            Q4 scratch;
-            *(Q4*)(p + 0x14) = *(Q4*)QuaternionFromFacingAndUp(&scratch, &facing.x, &gUp_15a7c40);
-        }
+        V3 facing = -(*(V3*)(p + 8) - *(V3*)(p + 0x4c));
+        Q4 scratch;
+        *(Q4*)(p + 0x14) = *QuaternionFromFacingAndUp_0069b600(&scratch, facing, up);
     }
 }
 
